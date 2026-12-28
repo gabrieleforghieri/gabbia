@@ -38,6 +38,8 @@ the app, press play. The app itself is about 2 MB: Android and the engine come s
 - **Drop an APK or XAPK** on the screen to install it (APKS and APKM too, OBB files included).
 - Portrait or landscape: the window follows Android, even when a game turns the screen by itself.
 - One click closes the internet, one shows every site contacted, one wipes everything.
+- Back, Home and Recents buttons under the screen, only while Android uses gestures.
+- Choose where the Android images go, even a **removable disk**: your apps stay on the Mac, so unplugging it never loses them.
 - Memory, processors, screen size and internet speed in the settings.
 
 <p align="center">
@@ -62,7 +64,7 @@ You need a Mac with Apple Silicon, macOS 15 or later and about 12 GB of free spa
 | Barrier | What it does |
 |---|---|
 | Virtual machine | Android has its own kernel and disk, on Apple's Hypervisor.framework |
-| [`gabbia.sb`](gabbia.sb) | The engine runs with everything denied: no home files, clipboard, camera or microphone, no launching other programs. It writes only in `~/Library/Application Support/Gabbia/run` |
+| [`gabbia.sb`](gabbia.sb) | The engine runs with everything denied: no home files, clipboard, camera or microphone, no launching other programs. It writes only in `~/Library/Application Support/Gabbia/run`; an Android image kept on another disk is read-only |
 | VM network | macOS lets the engine reach the app's filter and nothing else: no filter, no network |
 | [`Proxy.swift`](Proxy.swift) | Public IPv4 only; no mail, SSH, SMB or remote desktop ports; a speed cap and 96 connections. LAN, VPN and your home's public address are always refused |
 

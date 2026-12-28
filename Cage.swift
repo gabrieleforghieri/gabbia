@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Network
 import Observation
@@ -129,6 +130,13 @@ nonisolated enum Bundled {
     private(set) var running = Config()
     var needsRestart: Bool { (phase == .on || phase == .booting) && running != config }
 
+    /// Indietro, Home e Recenti sotto lo schermo, solo mentre Android usa i gesti: altrimenti ha già i suoi.
+    var navButtons = UserDefaults.standard.object(forKey: "navButtons") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(navButtons, forKey: "navButtons") }
+    }
+    private var gestures = false
+    var showsNavigation: Bool { phase == .on && navButtons && gestures }
+
     /// App di Google spente. Vale per tutte le versioni e subito, anche ad Android acceso.
     private(set) var googleOff = Set((UserDefaults.standard.stringArray(forKey: "googleOff") ?? []).compactMap(GoogleApp.init)) {
         didSet { UserDefaults.standard.set(googleOff.map(\.rawValue), forKey: "googleOff") }
@@ -153,7 +161,8 @@ nonisolated enum Bundled {
         Self.killAll()  // prima di mostrare la finestra, che altrimenti si aggancia allo schermo dell'avvio precedente
         phase = .booting
         running = config
-        rotation = 0; wantsLandscape = false
+        images = running.android.elsewhere.flatMap { realpath($0.path, nil) }.map { defer { free($0) }; return String(cString: $0) } ?? Self.sdk.path
+        rotation = 0; wantsLandscape = false; diskGone = false
         do {
             try await Engine.install()  // di norma già presente
             let token = try prepareDisk()
@@ -185,7 +194,7 @@ nonisolated enum Bundled {
                 if (try? await adb("shell", "getprop sys.boot_completed")) == "1" { break }
             }
             // Il controllo "captive portal" segnerebbe il Wi-Fi come rotto quando Internet è chiuso.
-// Appena avviato, Android può uccidere questi comandi: si riprova, e senza di essi si parte lo stesso.
+            // Appena avviato, Android può uccidere questi comandi: si riprova, e senza di essi si parte lo stesso.
             for _ in 0..<3 {
                 if (try? await adb("shell", "settings put global captive_portal_mode 0 && settings put global verifier_verify_adb_installs 0")) != nil { break }
                 try await Task.sleep(for: .seconds(2))
@@ -234,9 +243,31 @@ nonisolated enum Bundled {
         await start()
     }
 
+    /// La cartella vera dell'immagine in uso: la sola, fuori da quella di Gabbia, che l'emulatore può leggere.
+    @ObservationIgnored private var images = Cage.sdk.path
+    @ObservationIgnored private var diskGone = false
+
+    /// Il disco con l'immagine in uso se ne va: espulso (Android si spegne bene) o già staccato.
+    private func volumeLeaving(_ path: String?, gone: Bool) {
+        guard let path, path != "/", images.hasPrefix(path + "/"), phase == .booting || phase == .on else { return }
+        if gone { diskGone = true; Self.killAll() } else {  // il resto lo fa emulatorDied
+            message = tr("Android was turned off because its disk is being ejected. If macOS says the disk is in use, eject it again.", "Android è stato spento perché stai espellendo il suo disco. Se macOS dice che il disco è in uso, espellilo di nuovo.")
+            Task { await stop() }
+        }
+    }
+
+    func watchVolumes() {
+        for (n, gone) in [(NSWorkspace.willUnmountNotification, false), (NSWorkspace.didUnmountNotification, true)] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: n, object: nil, queue: .main) { [weak self] e in
+                let path = (e.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path
+                MainActor.assumeIsolated { self?.volumeLeaving(path, gone: gone) }
+            }
+        }
+    }
+
     private func emulatorDied(_ p: Process) {
         guard p === emulator, phase == .booting || phase == .on else { return }
-        message = tr("The virtual machine closed (code \(p.terminationStatus)). Details in \(Self.run.path)/emulator.log", "La macchina virtuale si è chiusa (codice \(p.terminationStatus)). Dettagli in \(Self.run.path)/emulator.log")
+        message = diskGone || !running.android.isInstalled ? tr("The disk with this Android was disconnected. Your apps are safe on the Mac: reconnect it and start again.", "Il disco con questo Android è stato scollegato. Le tue app sono al sicuro sul Mac: ricollegalo e riavvia.") : tr("The virtual machine closed (code \(p.terminationStatus)). Details in \(Self.run.path)/emulator.log", "La macchina virtuale si è chiusa (codice \(p.terminationStatus)). Dettagli in \(Self.run.path)/emulator.log")
         Task { await stop() }
     }
 
@@ -360,15 +391,19 @@ nonisolated enum Bundled {
 
     /// Anche un gioco può girare lo schermo da solo: un unico `adb shell` segnala ogni cambio finché la VM è accesa.
     private func followRotation() throws {
+        gestures = false
+        let navigation = running.android.hasGestures ? "$(settings get secure navigation_mode)" : ""  // 2 = gesti
         let p = try jailed("adb", Self.sdk.appending(path: "platform-tools/adb"), ["-s", "127.0.0.1:\(Port.adb)", "shell",
-            "p=; while sleep 0.7; do r=$(dumpsys display | grep -m 1 mCurrentOrientation= 2>/dev/null); [ \"$r\" = \"$p\" ] || echo \"$r\"; p=$r; done"])
+            "p=; while sleep 0.7; do r=$(dumpsys display | grep -m 1 mCurrentOrientation= 2>/dev/null); r=\"${r##*=} \(navigation)\"; [ \"$r\" = \"$p\" ] || echo \"$r\"; p=$r; done"])
         let pipe = Pipe()
         p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
         try p.run()
         Task { [weak self] in
             var lines = pipe.fileHandleForReading.bytes.lines.makeAsyncIterator()
             while let line = try? await lines.next() {
-                guard let n = line.last?.wholeNumberValue, (0...3).contains(n) else { continue }  // arriva dalla VM: si controlla
+                let f = line.split(separator: " ")
+                self?.gestures = f.count == 2 && f[1] == "2"
+                guard let n = f.first.flatMap({ Int($0) }), (0...3).contains(n) else { continue }  // arriva dalla VM: si controlla
                 self?.rotation = n
             }
         }
@@ -469,7 +504,7 @@ nonisolated enum Bundled {
         guard let profile = Bundle.main.path(forResource: "gabbia", ofType: "sb") else { throw CageError(tr("The isolation profile is missing.", "Profilo di isolamento mancante.")) }
         let home = Self.run.appending(path: "home").path, p = Process()
         p.executableURL = URL(filePath: "/usr/bin/sandbox-exec")
-        p.arguments = ["-D", "ROOT=\(Self.root.path)", "-D", "ROLE=\(role)", "-f", profile, exe.path] + args
+        p.arguments = ["-D", "ROOT=\(Self.root.path)", "-D", "ROLE=\(role)", "-D", "IMAGES=\(images)", "-f", profile, exe.path] + args
         p.currentDirectoryURL = Self.run
         p.standardInput = FileHandle.nullDevice
         p.environment = [

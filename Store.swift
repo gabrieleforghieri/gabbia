@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import Observation
@@ -18,13 +19,26 @@ nonisolated struct Android: Identifiable, Hashable, Codable {
     var avd: String { "gabbia\(id)" }
     /// Prima di Android 9 Google pubblica i suoi servizi ma non il Play Store.
     var hasStore: Bool { google && level >= 28 }
+    /// I gesti al posto dei pulsanti esistono da Android 10.
+    var hasGestures: Bool { level >= 29 }
     var tag: String { hasStore ? "google_apis_playstore" : google ? "google_apis" : "default" }
     var folder: String { "system-images/android-\(level)/\(tag)/" }
     var images: String { folder + "arm64-v8a/" }
     var url: URL { URL(string: "https://dl.google.com/android/repository/sys-img/\(google ? tag : "android")/\(zip)")! }
     var size: String { bytes < 1_000_000_000 ? "\(bytes / 1_000_000) MB" : (Double(bytes) / 1e9).formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: Language.current.rawValue))) + " GB" }
 
+    /// La cartella dell'immagine oppure, se sta altrove, un collegamento: l'emulatore la trova sempre qui.
+    var place: URL { Cage.sdk.appending(path: folder + "arm64-v8a", directoryHint: .notDirectory) }
+    /// Dove sta davvero l'immagine, se non è sul posto.
+    var elsewhere: URL? { (try? FileManager.default.destinationOfSymbolicLink(atPath: place.path)).map { URL(filePath: $0, directoryHint: .notDirectory) } }
     var isInstalled: Bool { FileManager.default.fileExists(atPath: Cage.sdk.appending(path: images + "system.img").path) }
+    /// Scaricata su un disco che ora non è collegato.
+    var isMissing: Bool { !isInstalled && elsewhere != nil }
+    var missingMessage: String {
+        let disk = elsewhere.map(Shelf.disk) ?? ""
+        return tr("Android \(name) is on “\(disk)”, which is not connected. Connect it, or delete this version and download it again.",
+                  "Android \(name) è su “\(disk)”, che non è collegato. Collegalo, oppure elimina questa versione e riscaricala.")
+    }
     /// SHA-1 della revisione installata, per accorgersi quando Google ne pubblica una nuova.
     var stamp: URL { Cage.sdk.appending(path: images + "gabbia.sha1") }
     var isCurrent: Bool { (try? String(contentsOf: stamp, encoding: .utf8)) == sha1 }
@@ -125,6 +139,63 @@ nonisolated enum Catalog {
     }
 }
 
+/// Dove vanno le immagini scaricate: sul Mac o in una cartella scelta, anche di un disco rimovibile.
+/// App e dati di Android restano sempre sul Mac: staccare il disco non li tocca.
+nonisolated enum Shelf {
+    private static let key = "images"
+    static var chosen: URL? {
+        get { UserDefaults.standard.string(forKey: key).map { URL(filePath: $0, directoryHint: .isDirectory) } }
+        set { UserDefaults.standard.set(newValue?.path, forKey: key) }
+    }
+
+    /// Il nome del disco se è esterno, altrimenti quello della cartella.
+    static func disk(_ u: URL) -> String {
+        let c = u.pathComponents
+        return c.count > 2 && c[1] == "Volumes" ? c[2] : u.lastPathComponent
+    }
+
+    /// Staccato il disco, in /Volumes può restare una cartella vuota: scriverci riempirebbe il Mac.
+    static func isConnected(_ u: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: u.path) else { return false }
+        return !u.path.hasPrefix("/Volumes/") || (try? u.resourceValues(forKeys: [.volumeURLKey]))?.volume?.path != "/"
+    }
+
+    /// `nil`: al suo posto, sul Mac.
+    static func folder() throws -> URL? {
+        guard let c = chosen else { return nil }
+        guard isConnected(c) else {
+            throw CageError(tr("“\(disk(c))” is not connected. Connect it, or choose another download folder in the settings.",
+                               "“\(disk(c))” non è collegato. Collegalo, oppure scegli un'altra cartella di download nelle impostazioni."))
+        }
+        return c
+    }
+
+    static func check(_ u: URL) throws {
+        let v = try u.resourceValues(forKeys: [.volumeIsLocalKey, .volumeMaximumFileSizeKey])
+        guard v.volumeIsLocal != false else { throw CageError(tr("Network folders are too slow and unreliable for Android: choose a disk.", "Le cartelle di rete sono troppo lente e instabili per Android: scegli un disco.")) }
+        guard v.volumeMaximumFileSize ?? .max > 8_000_000_000 else {
+            throw CageError(tr("This disk is FAT32 and cannot hold files over 4 GB. Format it as APFS or exFAT.", "Questo disco è FAT32 e non accetta file oltre 4 GB. Formattalo in APFS o exFAT."))
+        }
+        guard FileManager.default.isWritableFile(atPath: u.path) else { throw CageError(tr("This folder is read-only.", "Questa cartella è in sola lettura.")) }
+    }
+
+    /// Mette l'immagine estratta in `dir` (o sul Mac) e toglie quella di prima, ovunque fosse.
+    static func put(_ new: URL, _ a: Android, in dir: URL?) throws {
+        let fm = FileManager.default, old = a.elsewhere, out = dir?.appending(path: a.id, directoryHint: .notDirectory) ?? a.place
+        try fm.createDirectory(at: a.place.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fm.removeItem(at: out)
+        try fm.moveItem(at: new, to: out)
+        if dir != nil { try link(a, to: out) }
+        if let old, old.path != out.path, old.lastPathComponent == a.id { try? fm.removeItem(at: old) }
+    }
+
+    static func link(_ a: Android, to u: URL) throws {
+        try FileManager.default.createDirectory(at: a.place.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: a.place)  // se è un collegamento, toglie solo quello
+        try FileManager.default.createSymbolicLink(at: a.place, withDestinationURL: u)
+    }
+}
+
 /// Sistemi installati e download in corso.
 @Observable final class Store {
     /// Quello mostrato e usato ovunque; si aggiorna a ogni apertura.
@@ -133,11 +204,32 @@ nonisolated enum Catalog {
     private(set) var catalog = Store.current
     private(set) var installed: Set<String> = []
     private(set) var outdated: Set<String> = []
+    /// Su un disco che ora non è collegato.
+    private(set) var missing: Set<String> = []
+    private(set) var folder = Shelf.chosen
+    private(set) var folderConnected = true
     private(set) var progress: [String: Double] = [:]
     var error: String?
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
 
-    init() { scan() }
+    init() {
+        scan()
+        for n in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.scan() } }
+        }
+    }
+
+    /// `nil`: sul Mac. Le versioni già scaricate restano dove sono; quelle trovate nella cartella si usano subito.
+    func choose(_ picked: URL?) {
+        guard tasks.isEmpty else { return }
+        let u = picked.map { $0.lastPathComponent == "Gabbia" ? $0 : $0.appending(path: "Gabbia", directoryHint: .isDirectory) }
+        do {
+            if let picked, let u { try Shelf.check(picked); try FileManager.default.createDirectory(at: u, withIntermediateDirectories: true) }
+        } catch { self.error = error.localizedDescription; return }
+        try? FileManager.default.removeItem(at: (Shelf.chosen ?? Cage.sdk).appending(path: "dl"))  // download a metà
+        Shelf.chosen = u; folder = u
+        scan()
+    }
 
     /// Senza rete resta l'ultimo catalogo visto.
     func refresh() async {
@@ -146,7 +238,15 @@ nonisolated enum Catalog {
     }
 
     private func scan() {
+        folderConnected = folder.map(Shelf.isConnected) ?? true
+        if let folder, folderConnected {
+            for a in catalog where !a.isInstalled {
+                let u = folder.appending(path: a.id, directoryHint: .notDirectory)
+                if FileManager.default.fileExists(atPath: u.appending(path: "system.img").path) { try? Shelf.link(a, to: u) }
+            }
+        }
         let here = catalog.filter(\.isInstalled)
+        missing = Set(catalog.filter(\.isMissing).map(\.id))
         installed = Set(here.map(\.id)); outdated = Set(here.filter { !$0.isCurrent }.map(\.id))
     }
 
@@ -162,7 +262,10 @@ nonisolated enum Catalog {
                 try await SystemImage.install(a) { report(0.1 + $0 * 0.9) }
                 scan()
             } catch is CancellationError {
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            } catch {
+                guard !Task.isCancelled else { return }
+                do { _ = try Shelf.folder(); self.error = error.localizedDescription } catch { self.error = error.localizedDescription }  // disco staccato a metà: si dice quello
+            }
         }
     }
 
@@ -172,7 +275,11 @@ nonisolated enum Catalog {
     /// Elimina il sistema e il suo disco (app comprese).
     func remove(_ a: Android) {
         do {
-            for u in [Cage.sdk.appending(path: a.images), Cage.run.appending(path: "avd/\(a.avd).avd"), Cage.run.appending(path: "avd/\(a.avd).ini")]
+            if let u = a.elsewhere {
+                if u.lastPathComponent == a.id, FileManager.default.fileExists(atPath: u.path) { try FileManager.default.removeItem(at: u) }
+                try FileManager.default.removeItem(at: a.place)
+            }
+            for u in [a.place, Cage.run.appending(path: "avd/\(a.avd).avd"), Cage.run.appending(path: "avd/\(a.avd).ini")]
             where FileManager.default.fileExists(atPath: u.path) { try FileManager.default.removeItem(at: u) }
         } catch { self.error = error.localizedDescription }
         scan()
@@ -183,15 +290,17 @@ nonisolated enum Catalog {
 
 nonisolated enum SystemImage {
     @concurrent static func install(_ a: Android, progress: @escaping @Sendable (Double) -> Void) async throws {
-        let fm = FileManager.default, dl = Cage.sdk.appending(path: "dl")
+        let fm = FileManager.default, dir = try Shelf.folder(), dl = (dir ?? Cage.sdk).appending(path: "dl")
         try fm.createDirectory(at: dl, withIntermediateDirectories: true)
         // Pezzi di revisioni che Google ha sostituito: non si riprenderanno più.
         let known = Set(await Store.current.map { "\($0.sha1).zip" })
         for u in (try? fm.contentsOfDirectory(at: dl, includingPropertiesForKeys: nil)) ?? [] where u.pathExtension == "zip" && !known.contains(u.lastPathComponent) { try? fm.removeItem(at: u) }
-        let free = try dl.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage ?? .max
-        // Zip, sistema estratto (fino a 4,5 GB) e posto perché il disco di Android cresca.
-        guard free > a.bytes + 10_000_000_000 else {
-            throw CageError(tr("Not enough space: about \((a.bytes + 10_000_000_000) / 1_000_000_000) GB must be free.", "Spazio insufficiente: servono circa \((a.bytes + 10_000_000_000) / 1_000_000_000) GB liberi."))
+        let v = try dl.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        let free = max(v.volumeAvailableCapacityForImportantUsage ?? 0, Int64(v.volumeAvailableCapacity ?? 0))  // il primo è 0 sui dischi esterni
+        // Zip, sistema estratto (fino a 4,5 GB) e, sul Mac, posto perché il disco di Android cresca.
+        let need = a.bytes + (dir == nil ? 10_000_000_000 : 5_000_000_000)
+        guard free > need else {
+            throw CageError(tr("Not enough space: about \(need / 1_000_000_000) GB must be free.", "Spazio insufficiente: servono circa \(need / 1_000_000_000) GB liberi."))
         }
         let zip = dl.appending(path: "\(a.sha1).zip")  // un download interrotto riprende solo se la revisione è la stessa
         try await Download.file(a.url, to: zip, size: a.bytes) { progress($0 * 0.95) }
@@ -199,7 +308,7 @@ nonisolated enum SystemImage {
         try Task.checkCancellation()
 
         // Si estrae a parte e si sposta alla fine: mai un sistema a metà.
-        let tmp = dl.appending(path: a.id), out = Cage.sdk.appending(path: a.images)
+        let tmp = dl.appending(path: a.id)
         try? fm.removeItem(at: tmp)
         let p = Process()
         p.executableURL = URL(filePath: "/usr/bin/unzip")
@@ -208,9 +317,7 @@ nonisolated enum SystemImage {
         try p.run(); p.waitUntilExit()
         guard p.terminationStatus == 0 else { try? fm.removeItem(at: tmp); throw CageError(tr("Could not extract the files (disk full?).", "Estrazione non riuscita (disco pieno?).")) }
         try a.sha1.write(to: tmp.appending(path: "arm64-v8a/gabbia.sha1"), atomically: true, encoding: .utf8)
-        try fm.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? fm.removeItem(at: out)
-        try fm.moveItem(at: tmp.appending(path: "arm64-v8a"), to: out)
+        try Shelf.put(tmp.appending(path: "arm64-v8a"), a, in: dir)
         try? fm.removeItem(at: tmp); try? fm.removeItem(at: zip)
         progress(1)
     }

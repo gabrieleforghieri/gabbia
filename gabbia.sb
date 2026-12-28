@@ -15,6 +15,8 @@
 (allow file-read-metadata)
 (allow file-read* file-map-executable (subpath (string-append (param "ROOT") "/sdk")))
 (allow file-read* file-write* (subpath (string-append (param "ROOT") "/run")))
+; L'immagine di Android puo' stare in un'altra cartella, anche su un disco esterno: sola lettura, e solo quella in uso.
+(if (equal? (param "ROLE") "emulator") (allow file-read* (subpath (param "IMAGES"))))
 (allow file-write-data (literal "/dev/null"))
 
 ; Virtualizzazione, GPU, memoria condivisa dello schermo, audio in uscita.

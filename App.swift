@@ -42,6 +42,8 @@ struct GabbiaApp: App {
 final class Delegate: NSObject, NSApplicationDelegate {
     let cage = Cage(), store = Store()
 
+    func applicationDidFinishLaunching(_ n: Notification) { cage.watchVolumes() }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
@@ -81,11 +83,21 @@ struct ContentView: View {
             switch cage.phase {
             case .on, .booting:
                 let s = cage.running.screen.size, (w, h) = cage.landscape ? (s.height, s.width) : (s.width, s.height)
-                ScreenView(cage: cage, rotation: cage.rotation)
-                    .aspectRatio(CGFloat(w) / CGFloat(h), contentMode: .fit)
-                    .clipShape(.rect(cornerRadius: 18))
-                    .overlay { if dropping { RoundedRectangle(cornerRadius: 18).strokeBorder(.tint, lineWidth: 4) } }
-                    .accessibilityLabel(tr("Android screen", "Schermo di Android"))
+                VStack(spacing: 0) {
+                    ScreenView(cage: cage, rotation: cage.rotation)
+                        .aspectRatio(CGFloat(w) / CGFloat(h), contentMode: .fit)
+                        .clipShape(.rect(cornerRadius: 18))
+                        .overlay { if dropping { RoundedRectangle(cornerRadius: 18).strokeBorder(.tint, lineWidth: 4) } }
+                        .accessibilityLabel(tr("Android screen", "Schermo di Android"))
+                    if cage.showsNavigation {
+                        HStack(spacing: 56) {
+                            key(tr("Back", "Indietro"), "arrowtriangle.backward.fill", 4)
+                            key("Home", "circle.fill", 3)
+                            key(tr("Recent apps", "App recenti"), "square.fill", 187)
+                        }
+                        .frame(height: Self.navigationHeight)
+                    }
+                }
                 if cage.phase == .booting || cage.busy != nil { spinner }
                 if cage.done { Image(systemName: "checkmark.circle.fill").font(.system(size: 64)).foregroundStyle(.green).transition(.opacity) }
             case .off: home
@@ -136,12 +148,13 @@ struct ContentView: View {
         }
         .alert(cage.message ?? "", isPresented: Binding(get: { cage.message != nil }, set: { if !$0 { cage.message = nil } })) {}
         .onChange(of: store.installed, initial: true) {
-            if !hasSystem, let a = store.catalog.first(where: { store.installed.contains($0.id) }) { cage.config.system = a.id }
+            if !hasSystem, !store.missing.contains(cage.config.system), let a = store.catalog.first(where: { store.installed.contains($0.id) }) { cage.config.system = a.id }
         }
         .license($asking, store)
         .alert(store.error ?? "", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {}
         .task { await store.refresh() }
         .onChange(of: cage.landscape) { fitWindow() }
+        .onChange(of: cage.showsNavigation) { if cage.phase == .on { fitWindow() } }
         .onChange(of: cage.phase) { if cage.phase == .booting { fitWindow() } }
     }
 
@@ -157,13 +170,13 @@ struct ContentView: View {
     }
 
     private var controls: some View {
-        let a = cage.config.android, p = store.progress[a.id], width = 260.0
+        let a = cage.config.android, p = store.progress[a.id], missing = store.missing.contains(a.id), width = 260.0
         return VStack(spacing: 18) {
             Button {
-                if p != nil { store.pause(a) } else if hasSystem { Task { await cage.start() } } else if licensed { store.download(a) } else { asking = a }
+                if p != nil { store.pause(a) } else if missing { store.error = a.missingMessage } else if hasSystem { Task { await cage.start() } } else if licensed { store.download(a) } else { asking = a }
             } label: {
-                Label(p.map { "\(Int($0 * 100))%" } ?? (hasSystem ? tr("Start Android", "Avvia Android") : tr("Install Android", "Installa Android")),
-                      systemImage: p != nil ? "pause.fill" : hasSystem ? "play.fill" : "arrow.down")
+                Label(p.map { "\(Int($0 * 100))%" } ?? (missing ? tr("Connect the disk", "Collega il disco") : hasSystem ? tr("Start Android", "Avvia Android") : tr("Install Android", "Installa Android")),
+                      systemImage: p != nil ? "pause.fill" : missing ? "externaldrive" : hasSystem ? "play.fill" : "arrow.down")
                     .font(Look.title(17)).monospacedDigit().foregroundStyle(p == nil ? .black : .white)
                     .frame(width: width, height: 52)
                     .background(alignment: .leading) { if let p { Look.accent.frame(width: width * p) } }
@@ -174,7 +187,7 @@ struct ContentView: View {
             HStack(spacing: 16) {
                 Picker(tr("Version", "Versione"), selection: $cage.config.system) {
                     ForEach(store.catalog.filter { $0.google == a.google }) { v in
-                        Text("Android \(v.name)" + (store.installed.contains(v.id) ? "" : " · \(v.size)")).tag(v.id)
+                        Text("Android \(v.name)" + (store.installed.contains(v.id) || store.missing.contains(v.id) ? "" : " · \(v.size)")).tag(v.id)
                     }
                 }
                 .labelsHidden().pickerStyle(.menu).buttonStyle(.borderless).fixedSize()
@@ -190,6 +203,13 @@ struct ContentView: View {
         ProgressView().controlSize(.large).padding(24).background(.regularMaterial, in: .rect(cornerRadius: 14))
     }
 
+    private static let navigationHeight = 40.0
+
+    private func key(_ name: String, _ image: String, _ code: Int) -> some View {
+        Button { cage.type(.code(code)) } label: { Image(systemName: image).font(.system(size: 14)).foregroundStyle(Look.soft).frame(width: 48, height: 32).contentShape(.rect) }
+            .buttonStyle(.plain).help(name).accessibilityLabel(name)
+    }
+
     private func icon(_ name: String, _ image: String, action: @escaping () -> Void) -> some View {
         Button(name, systemImage: image, action: action).help(name)
     }
@@ -198,8 +218,9 @@ struct ContentView: View {
     private func fitWindow() {
         guard let w = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain && $0.sheetParent == nil }), let area = w.screen?.visibleFrame, !w.styleMask.contains(.fullScreen) else { return }
         let c = w.contentLayoutRect.size, bar = w.frame.height - c.height, s = cage.running.screen.size, ratio = CGFloat(s.width) / CGFloat(s.height), pad = 20.0
-        let long = min(max(c.width, c.height), cage.landscape ? area.width : area.height - bar) - pad, short = long * ratio
-        let size = cage.landscape ? CGSize(width: long + pad, height: short + pad + bar) : CGSize(width: max(400, short + pad), height: long + pad + bar)
+        let nav = cage.showsNavigation ? Self.navigationHeight : 0
+        let long = min(max(c.width, c.height), cage.landscape ? area.width : area.height - bar) - pad - (cage.landscape ? 0 : nav), short = long * ratio
+        let size = cage.landscape ? CGSize(width: long + pad, height: short + pad + nav + bar) : CGSize(width: max(400, short + pad), height: long + pad + nav + bar)
         let x = min(max(w.frame.midX - size.width / 2, area.minX), area.maxX - size.width), y = min(max(w.frame.maxY - size.height, area.minY), area.maxY - size.height)
         w.setFrame(CGRect(origin: CGPoint(x: x, y: y), size: size), display: true, animate: true)
     }
@@ -219,7 +240,11 @@ struct SettingsView: View {
     var body: some View {
         let _ = language
         HStack(alignment: .top, spacing: 24) {
-            Systems(cage: cage, store: store).frame(width: 5 * 100 + 4 * 14)
+            VStack(spacing: 20) {
+                Systems(cage: cage, store: store)
+                downloads
+            }
+            .frame(width: 5 * 100 + 4 * 14)
             VStack(alignment: .leading, spacing: 18) {
                 group(tr("Virtual machine", "Macchina virtuale")) {
                     row(tr("Memory", "Memoria"), "memorychip") { Picker(tr("Memory", "Memoria"), selection: $cage.config.ram) { ForEach(Self.ram, id: \.self) { Text("\($0) GB") } } }
@@ -227,6 +252,11 @@ struct SettingsView: View {
                     row(tr("Screen", "Schermo"), "iphone") {
                         Picker(tr("Screen", "Schermo"), selection: $cage.config.screen) { Text(tr("Phone", "Telefono")).tag(Screen.phone); Text(tr("HD phone", "Telefono HD")).tag(Screen.sharp); Text("Tablet").tag(Screen.tablet) }
                     }
+                    row(tr("Navigation buttons", "Pulsanti di navigazione"), "arrowtriangle.backward.circle") {
+                        Toggle(tr("Navigation buttons", "Pulsanti di navigazione"), isOn: $cage.navButtons).toggleStyle(.switch).controlSize(.mini)
+                    }
+                    .help(tr("Back, Home and Recents under the screen, only while Android uses gestures",
+                             "Indietro, Home e Recenti sotto lo schermo, solo mentre Android usa i gesti"))
                     row("Internet", "speedometer") {
                         HStack(spacing: 6) {
                             // Vale mentre si scrive; vuoto o 0 = illimitata.
@@ -269,10 +299,33 @@ struct SettingsView: View {
             .frame(width: 290)
         }
         .padding(24)
-        .frame(height: 710, alignment: .top)
+        .frame(height: 720, alignment: .top)
         .navigationTitle(tr("Settings", "Impostazioni"))
         .background { Look.backdrop() }
         .tint(Look.accent).preferredColorScheme(.dark)
+    }
+
+    /// Dove vanno le immagini di Android; app e dati restano sul Mac.
+    private var downloads: some View {
+        row(tr("Download to", "Scarica in"), store.folder == nil ? "internaldrive" : "externaldrive") {
+            HStack(spacing: 6) {
+                if !store.folderConnected { Text(tr("Not connected", "Scollegato")).foregroundStyle(.orange) }
+                Menu(store.folder.map(Shelf.disk) ?? tr("This Mac", "Questo Mac")) {
+                    Button(tr("This Mac", "Questo Mac")) { store.choose(nil) }
+                    Button(tr("Choose a folder or disk…", "Scegli una cartella o un disco…")) { pickFolder() }
+                }
+                .disabled(!store.progress.isEmpty)
+            }
+        }
+        .padding(.vertical, 5).card()
+        .help(store.folder?.path ?? tr("Android images go here; your apps always stay on the Mac", "Qui vanno le immagini di Android; le tue app restano sempre sul Mac"))
+    }
+
+    private func pickFolder() {
+        let p = NSOpenPanel()
+        p.canChooseFiles = false; p.canChooseDirectories = true; p.canCreateDirectories = true
+        p.directoryURL = store.folder
+        if p.runModal() == .OK, let u = p.url { store.choose(u) }
     }
 
     private func group(_ name: String, @ViewBuilder _ content: () -> some View) -> some View {
@@ -289,7 +342,7 @@ struct SettingsView: View {
             Spacer()
             control().labelsHidden().pickerStyle(.menu).buttonStyle(.borderless).fixedSize()
         }
-        .padding(.horizontal, 14).frame(height: 40)
+        .padding(.horizontal, 14).frame(height: 36)
     }
 }
 
@@ -346,7 +399,7 @@ struct Systems: View {
     private func inUse(_ a: Android) -> Bool { cage.phase != .off && cage.running.android.id == a.id }
 
     private func tile(_ a: Android) -> some View {
-        let installed = store.installed.contains(a.id), selected = installed && cage.config.system == a.id, p = store.progress[a.id]
+        let installed = store.installed.contains(a.id), missing = store.missing.contains(a.id), selected = installed && cage.config.system == a.id, p = store.progress[a.id]
         return VStack(alignment: .leading, spacing: 5) {
             Cover(android: a, side: 100)
                 .saturation(installed || p != nil || hovered == a.id ? 1 : 0.8).opacity(installed || p != nil || hovered == a.id ? 1 : 0.85)
@@ -363,7 +416,7 @@ struct Systems: View {
                 }
                 .overlay { if selected { RoundedRectangle(cornerRadius: 8).strokeBorder(Look.bright, lineWidth: 2.5) } }
                 .overlay(alignment: .topTrailing) {
-                    if installed, p == nil, hovered == a.id, !inUse(a) {
+                    if installed || missing, p == nil, hovered == a.id, !inUse(a) {
                         Button { removing = a } label: { Image(systemName: "trash.fill").font(.system(size: 10)).foregroundStyle(.white).frame(width: 24, height: 24).background(.black.opacity(0.55), in: .circle) }
                             .buttonStyle(.plain).padding(6).help(tr("Delete Android \(a.name)", "Elimina Android \(a.name)"))
                     }
@@ -372,6 +425,7 @@ struct Systems: View {
                 if let p { Text("\(Int(p * 100))%") }
                 else if store.outdated.contains(a.id) { Image(systemName: "arrow.triangle.2.circlepath"); Text(tr("Update", "Aggiorna")) }
                 else if installed { Image(systemName: selected ? "checkmark.circle.fill" : "circle"); Text(selected ? tr("In use", "In uso") : tr("Ready", "Pronto")) }
+                else if missing { Image(systemName: "externaldrive.badge.xmark"); Text(tr("Unplugged", "Scollegato")) }
                 else { Image(systemName: "arrow.down"); Text(a.size) }
             }
             .font(.caption.weight(.medium)).monospacedDigit()
@@ -384,22 +438,23 @@ struct Systems: View {
         .onHover { hovered = $0 ? a.id : hovered == a.id ? nil : hovered }
         .animation(.easeOut(duration: 0.15), value: hovered)
         .help(hint(a))
-        .contextMenu { if installed, !inUse(a) { Button(tr("Delete Android \(a.name)", "Elimina Android \(a.name)"), role: .destructive) { removing = a } } }
+        .contextMenu { if installed || missing, !inUse(a) { Button(tr("Delete Android \(a.name)", "Elimina Android \(a.name)"), role: .destructive) { removing = a } } }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(hint(a)).accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton).accessibilityAction { tap(a) }
         .accessibilityActions {
-            if installed, !inUse(a) { Button(tr("Delete", "Elimina")) { removing = a } }
+            if installed || missing, !inUse(a) { Button(tr("Delete", "Elimina")) { removing = a } }
             if store.outdated.contains(a.id), !inUse(a) { Button(tr("Update", "Aggiorna")) { store.download(a) } }
         }
     }
 
     private func hint(_ a: Android) -> String {
         if let p = store.progress[a.id] { return tr("Android \(a.name): \(Int(p * 100))%, click to pause", "Android \(a.name): \(Int(p * 100))%, clic per mettere in pausa") }
+        if store.missing.contains(a.id) { return a.missingMessage }
         return (store.installed.contains(a.id) ? tr("Use Android \(a.name)", "Usa Android \(a.name)") : tr("Download Android \(a.name)", "Scarica Android \(a.name)")) + (a.sweet.isEmpty ? "" : " · \(a.sweet)")
     }
 
     private func tap(_ a: Android) {
-        if store.progress[a.id] != nil { store.pause(a) } else if store.installed.contains(a.id) { cage.config.system = a.id } else if licensed { store.download(a) } else { asking = a }
+        if store.progress[a.id] != nil { store.pause(a) } else if store.missing.contains(a.id) { store.error = a.missingMessage } else if store.installed.contains(a.id) { cage.config.system = a.id } else if licensed { store.download(a) } else { asking = a }
     }
 }
 

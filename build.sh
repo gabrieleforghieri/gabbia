@@ -26,6 +26,7 @@ cat > $B/Info.plist <<P
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>ATSApplicationFontsPath</key><string>.</string>
+<key>NSRemovableVolumesUsageDescription</key><string>Gabbia keeps the Android images you download on this disk.</string>
 </dict></plist>
 P
 codesign --force --options runtime -s - $OUT/Gabbia.app
