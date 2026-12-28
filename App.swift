@@ -62,6 +62,8 @@ struct ContentView: View {
     @State private var picking = false
     @State private var confirmReset = false
     @State private var showTraffic = false
+    @State private var asking: Android?
+    @AppStorage("license") private var licensed = false
     @Environment(\.openWindow) private var openWindow
     @State private var dropping = false
     @AppStorage(Language.key) private var language = Language.en
@@ -70,7 +72,8 @@ struct ContentView: View {
     private static let types = extensions.compactMap { UTType(filenameExtension: $0) }
 
     private var isOn: Bool { cage.phase == .on || cage.phase == .booting }
-    private var canStart: Bool { store.installed.contains(cage.config.android.id) }
+    private var hasSystem: Bool { store.installed.contains(cage.config.android.id) }
+    private var canStart: Bool { hasSystem && store.progress[cage.config.android.id] == nil }
 
     var body: some View {
         let _ = language  // cambiando lingua si ridisegna
@@ -85,24 +88,7 @@ struct ContentView: View {
                     .accessibilityLabel(tr("Android screen", "Schermo di Android"))
                 if cage.phase == .booting || cage.busy != nil { spinner }
                 if cage.done { Image(systemName: "checkmark.circle.fill").font(.system(size: 64)).foregroundStyle(.green).transition(.opacity) }
-            case .off where store.installed.isEmpty:
-                ScrollView { Systems(cage: cage, store: store).padding(12) }
-            case .off:
-                let a = cage.config.android
-                VStack(spacing: 18) {
-                    Button { Task { await cage.start() } } label: {
-                        Cover(android: a, side: 250).shadow(color: a.glow.opacity(0.35), radius: 40, y: 14)
-                            .overlay(alignment: .bottomTrailing) {
-                                Image(systemName: "play.fill").font(.system(size: 24)).foregroundStyle(.black)
-                                    .frame(width: 60, height: 60).background(Look.bright, in: .circle).shadow(radius: 10, y: 4).padding(14)
-                            }
-                    }
-                    .buttonStyle(.plain).disabled(!canStart).help(tr("Start Android \(a.name)", "Avvia Android \(a.name)")).accessibilityLabel(tr("Start Android \(a.name)", "Avvia Android \(a.name)"))
-                    VStack(spacing: 3) {
-                        Text("Android \(a.name)").font(Look.title(24)).foregroundStyle(Look.text)
-                        Text(a.sweet).foregroundStyle(Look.soft)
-                    }
-                }
+            case .off: home
             case .stopping: spinner
             }
         }
@@ -136,7 +122,7 @@ struct ContentView: View {
         }
         .toolbar(removing: .title)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-        .background { Look.backdrop(cage.phase == .off && store.installed.isEmpty ? Look.accent : cage.config.android.glow) }
+        .background { Look.backdrop(cage.config.android.glow) }
         .tint(Look.accent).preferredColorScheme(.dark)
         .inspector(isPresented: $showTraffic) {
             List(Array(cage.traffic.enumerated().reversed()), id: \.offset) { Text($0.element).font(.caption.monospaced()).textSelection(.enabled) }
@@ -150,11 +136,54 @@ struct ContentView: View {
         }
         .alert(cage.message ?? "", isPresented: Binding(get: { cage.message != nil }, set: { if !$0 { cage.message = nil } })) {}
         .onChange(of: store.installed, initial: true) {
-            if !canStart, let a = store.catalog.first(where: { store.installed.contains($0.id) }) { cage.config.system = a.id }
+            if !hasSystem, let a = store.catalog.first(where: { store.installed.contains($0.id) }) { cage.config.system = a.id }
         }
+        .license($asking, store)
+        .alert(store.error ?? "", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {}
         .task { await store.refresh() }
         .onChange(of: cage.landscape) { fitWindow() }
         .onChange(of: cage.phase) { if cage.phase == .booting { fitWindow() } }
+    }
+
+    /// Un pulsante solo (installa o avvia), sotto la versione e i servizi Google.
+    private var home: some View {
+        ViewThatFits(in: .vertical) {
+            VStack(spacing: 28) {
+                Cover(android: cage.config.android, side: 230).shadow(color: cage.config.android.glow.opacity(0.35), radius: 40, y: 14).accessibilityHidden(true)
+                controls
+            }
+            controls  // finestra bassa: senza copertina
+        }
+    }
+
+    private var controls: some View {
+        let a = cage.config.android, p = store.progress[a.id], width = 260.0
+        return VStack(spacing: 18) {
+            Button {
+                if p != nil { store.pause(a) } else if hasSystem { Task { await cage.start() } } else if licensed { store.download(a) } else { asking = a }
+            } label: {
+                Label(p.map { "\(Int($0 * 100))%" } ?? (hasSystem ? tr("Start Android", "Avvia Android") : tr("Install Android", "Installa Android")),
+                      systemImage: p != nil ? "pause.fill" : hasSystem ? "play.fill" : "arrow.down")
+                    .font(Look.title(17)).monospacedDigit().foregroundStyle(p == nil ? .black : .white)
+                    .frame(width: width, height: 52)
+                    .background(alignment: .leading) { if let p { Look.accent.frame(width: width * p) } }
+                    .background(p == nil ? Look.bright : Look.line).clipShape(.capsule).contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+            .help(p != nil ? tr("Pause the download", "Metti in pausa il download") : "Android \(a.name)" + (a.sweet.isEmpty ? "" : " · \(a.sweet)"))
+            HStack(spacing: 16) {
+                Picker(tr("Version", "Versione"), selection: $cage.config.system) {
+                    ForEach(store.catalog.filter { $0.google == a.google }) { v in
+                        Text("Android \(v.name)" + (store.installed.contains(v.id) ? "" : " · \(v.size)")).tag(v.id)
+                    }
+                }
+                .labelsHidden().pickerStyle(.menu).buttonStyle(.borderless).fixedSize()
+                Toggle(tr("Google services", "Servizi Google"), isOn: Binding(get: { a.google }, set: { cage.config.system = "\(a.level)\($0 ? "g" : "")" }))
+                    .toggleStyle(.switch).controlSize(.mini).fixedSize()
+                    .disabled(!store.catalog.contains { $0.level == a.level && $0.google != a.google })
+            }
+            .font(.callout).foregroundStyle(Look.soft)
+        }
     }
 
     private var spinner: some View {
@@ -199,7 +228,20 @@ struct SettingsView: View {
                         Picker(tr("Screen", "Schermo"), selection: $cage.config.screen) { Text(tr("Phone", "Telefono")).tag(Screen.phone); Text(tr("HD phone", "Telefono HD")).tag(Screen.sharp); Text("Tablet").tag(Screen.tablet) }
                     }
                     row("Internet", "speedometer") {
-                        Picker(tr("Maximum internet speed", "Velocità massima di Internet"), selection: $cage.speed) { Text("200 KB/s").tag(200_000.0); Text("400 KB/s").tag(400_000.0); Text("1 MB/s").tag(1_000_000.0); Text(tr("Unlimited", "Illimitata")).tag(0.0) }
+                        HStack(spacing: 6) {
+                            // Vale mentre si scrive; vuoto o 0 = illimitata.
+                            TextField(tr("Maximum internet speed in KB/s", "Velocità massima di Internet in KB/s"),
+                                      text: Binding(get: { cage.speed == 0 ? "" : "\(Int(cage.speed / 1000))" }, set: { cage.speed = (Double($0.filter(\.isASCII).filter(\.isNumber).prefix(7)) ?? 0) * 1000 }),
+                                      prompt: Text(tr("Unlimited", "Illimitata")))
+                                .textFieldStyle(.plain).multilineTextAlignment(.trailing).monospacedDigit().foregroundStyle(Look.bright)
+                                .padding(.horizontal, 8).padding(.vertical, 4).frame(width: 86).background(Look.line, in: .rect(cornerRadius: 6))
+                            if cage.speed > 0 { Text("KB/s").foregroundStyle(Look.soft) }
+                            Menu {
+                                ForEach([200, 400, 1000, 5000], id: \.self) { k in Button(k < 1000 ? "\(k) KB/s" : "\(k / 1000) MB/s") { cage.speed = Double(k) * 1000 } }
+                                Button(tr("Unlimited", "Illimitata")) { cage.speed = 0 }
+                            } label: { Image(systemName: "chevron.up.chevron.down").foregroundStyle(Look.accent) }
+                                .menuIndicator(.hidden).accessibilityLabel(tr("Suggested speeds", "Velocità consigliate"))
+                        }
                     }
                 }
                 if google {
@@ -251,6 +293,25 @@ struct SettingsView: View {
     }
 }
 
+/// Al primo download si accetta la licenza di Google.
+private struct License: ViewModifier {
+    @Binding var asking: Android?
+    let store: Store
+    @AppStorage("license") private var licensed = false
+    @Environment(\.openURL) private var openURL
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(tr("Google's Android SDK licence", "Licenza Android SDK di Google"), isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { a in
+            Button(tr("Accept and download", "Accetta e scarica")) { licensed = true; store.download(a) }
+            Button(tr("Read", "Leggi")) { openURL(URL(string: "https://developer.android.com/studio/terms")!) }
+        }
+    }
+}
+
+extension View {
+    fileprivate func license(_ asking: Binding<Android?>, _ store: Store) -> some View { modifier(License(asking: asking, store: store)) }
+}
+
 /// Tutte le versioni di Android, con o senza Google: scarica, scegli, elimina.
 struct Systems: View {
     @Bindable var cage: Cage
@@ -261,7 +322,6 @@ struct Systems: View {
     @State private var asking: Android?
     @State private var removing: Android?
     @State private var hovered: String?
-    @Environment(\.openURL) private var openURL
 
     var body: some View {
         let _ = language
@@ -277,14 +337,10 @@ struct Systems: View {
             }
         }
         .onAppear { google = cage.config.android.google }
-        .confirmationDialog(tr("Google's Android SDK licence", "Licenza Android SDK di Google"), isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { a in
-            Button(tr("Accept and download", "Accetta e scarica")) { licensed = true; store.download(a) }
-            Button(tr("Read", "Leggi")) { openURL(URL(string: "https://developer.android.com/studio/terms")!) }
-        }
+        .license($asking, store)
         .confirmationDialog(tr("Delete Android \(removing?.name ?? "") and its apps?", "Eliminare Android \(removing?.name ?? "") con le sue app?"), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { a in
             Button(tr("Delete", "Elimina"), role: .destructive) { store.remove(a) }
         }
-        .alert(store.error ?? "", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) {}
     }
 
     private func inUse(_ a: Android) -> Bool { cage.phase != .off && cage.running.android.id == a.id }

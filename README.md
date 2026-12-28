@@ -41,7 +41,7 @@ the app, press play. The app itself is about 2 MB: Android and the engine come s
 - Memory, processors, screen size and internet speed in the settings.
 
 <p align="center">
-  <img src=".github/assets/home.png" width="300" alt="The selected Android version as a cover, with a play button">
+  <img src=".github/assets/home.png" width="300" alt="The home screen: one button to install or start Android, the version and the Google services switch">
 </p>
 
 ## Install
