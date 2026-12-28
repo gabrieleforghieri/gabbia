@@ -22,7 +22,7 @@ nonisolated struct Android: Identifiable, Hashable, Codable {
     var folder: String { "system-images/android-\(level)/\(tag)/" }
     var images: String { folder + "arm64-v8a/" }
     var url: URL { URL(string: "https://dl.google.com/android/repository/sys-img/\(google ? tag : "android")/\(zip)")! }
-    var size: String { bytes < 1_000_000_000 ? "\(bytes / 1_000_000) MB" : (Double(bytes) / 1e9).formatted(.number.precision(.fractionLength(1))) + " GB" }
+    var size: String { bytes < 1_000_000_000 ? "\(bytes / 1_000_000) MB" : (Double(bytes) / 1e9).formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: Language.current.rawValue))) + " GB" }
 
     var isInstalled: Bool { FileManager.default.fileExists(atPath: Cage.sdk.appending(path: images + "system.img").path) }
     /// SHA-1 della revisione installata, per accorgersi quando Google ne pubblica una nuova.
@@ -81,11 +81,11 @@ nonisolated enum Catalog {
         for tag in ["android", "google_apis", "google_apis_playstore"] {
             let r = URLRequest(url: URL(string: "https://dl.google.com/android/repository/sys-img/\(tag)/sys-img2-3.xml")!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
             let (d, resp) = try await URLSession.shared.data(for: r)
-            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw CageError("Catalogo non disponibile.") }
+            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw CageError(tr("Catalogue not available.", "Catalogo non disponibile.")) }
             all += try parse(d)
         }
         let list = newest(all)
-        guard list.count >= builtIn.count else { throw CageError("Catalogo incompleto.") }
+        guard list.count >= builtIn.count else { throw CageError(tr("Incomplete catalogue.", "Catalogo incompleto.")) }
         try FileManager.default.createDirectory(at: Cage.root, withIntermediateDirectories: true)
         try JSONEncoder().encode(list).write(to: cache, options: .atomic)
         return list
@@ -191,11 +191,11 @@ nonisolated enum SystemImage {
         let free = try dl.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage ?? .max
         // Zip, sistema estratto (fino a 4,5 GB) e posto perché il disco di Android cresca.
         guard free > a.bytes + 10_000_000_000 else {
-            throw CageError("Spazio insufficiente: servono circa \((a.bytes + 10_000_000_000) / 1_000_000_000) GB liberi.")
+            throw CageError(tr("Not enough space: about \((a.bytes + 10_000_000_000) / 1_000_000_000) GB must be free.", "Spazio insufficiente: servono circa \((a.bytes + 10_000_000_000) / 1_000_000_000) GB liberi."))
         }
         let zip = dl.appending(path: "\(a.sha1).zip")  // un download interrotto riprende solo se la revisione è la stessa
         try await Download.file(a.url, to: zip, size: a.bytes) { progress($0 * 0.95) }
-        guard try sha1(zip) == a.sha1 else { try? fm.removeItem(at: zip); throw CageError("Download corrotto: riprova.") }
+        guard try sha1(zip) == a.sha1 else { try? fm.removeItem(at: zip); throw CageError(tr("Damaged download: try again.", "Download corrotto: riprova.")) }
         try Task.checkCancellation()
 
         // Si estrae a parte e si sposta alla fine: mai un sistema a metà.
@@ -206,7 +206,7 @@ nonisolated enum SystemImage {
         p.arguments = ["-oq", zip.path, "-d", tmp.path]
         p.standardInput = FileHandle.nullDevice
         try p.run(); p.waitUntilExit()
-        guard p.terminationStatus == 0 else { try? fm.removeItem(at: tmp); throw CageError("Estrazione non riuscita (disco pieno?).") }
+        guard p.terminationStatus == 0 else { try? fm.removeItem(at: tmp); throw CageError(tr("Could not extract the files (disk full?).", "Estrazione non riuscita (disco pieno?).")) }
         try a.sha1.write(to: tmp.appending(path: "arm64-v8a/gabbia.sha1"), atomically: true, encoding: .utf8)
         try fm.createDirectory(at: out.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? fm.removeItem(at: out)
@@ -271,7 +271,7 @@ nonisolated final class Download: NSObject, URLSessionDataDelegate, @unchecked S
 
     func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive r: URLResponse) async -> URLSession.ResponseDisposition {
         let code = (r as? HTTPURLResponse)?.statusCode ?? 0
-        guard code == (got > 0 ? 206 : 200) else { failure = CageError("Il server ha risposto \(code)."); return .cancel }
+        guard code == (got > 0 ? 206 : 200) else { failure = CageError(tr("The server answered \(code).", "Il server ha risposto \(code).")); return .cancel }
         return .allow
     }
 
@@ -310,7 +310,7 @@ nonisolated enum RemoteZip {
     struct Entry { var name: String, method: Int, crc: UInt32, packed: Int, size: Int, offset: Int, mode: Int }
 
     static func extract(_ url: URL, where wanted: (String) -> Bool, progress: (Double) -> Void) async throws {
-        guard let (count, start, length) = directory(try await fetch(url, "-65557")) else { throw CageError("Archivio non valido.") }
+        guard let (count, start, length) = directory(try await fetch(url, "-65557")) else { throw CageError(tr("Invalid archive.", "Archivio non valido.")) }
         let entries = try parse(await bytes(url, start, start + length), count: count).sorted { $0.offset < $1.offset }
 
         // File vicini in un'unica richiesta.
@@ -338,7 +338,7 @@ nonisolated enum RemoteZip {
 
     private static func bytes(_ url: URL, _ from: Int, _ to: Int) async throws -> Data {
         let d = try await fetch(url, "\(from)-\(to - 1)")
-        guard d.count == to - from else { throw CageError("Download interrotto: riprova.") }
+        guard d.count == to - from else { throw CageError(tr("Download interrupted: try again.", "Download interrotto: riprova.")) }
         return d
     }
 
@@ -350,7 +350,7 @@ nonisolated enum RemoteZip {
         while true {
             do {
                 let (d, resp) = try await URLSession.shared.data(for: r)
-                guard (resp as? HTTPURLResponse)?.statusCode == 206 else { throw CageError("Il server di Google non risponde: riprova.") }
+                guard (resp as? HTTPURLResponse)?.statusCode == 206 else { throw CageError(tr("Google's server is not responding: try again.", "Il server di Google non risponde: riprova.")) }
                 return d
             } catch {
                 try Task.checkCancellation()
@@ -373,11 +373,11 @@ nonisolated enum RemoteZip {
     static func parse(_ d: Data, count: Int) throws -> [Entry] {
         var i = 0, out: [Entry] = []
         for _ in 0..<count {
-            guard i + 46 <= d.count, int(d, i, 4) == 0x0201_4b50 else { throw CageError("Archivio non valido.") }
+            guard i + 46 <= d.count, int(d, i, 4) == 0x0201_4b50 else { throw CageError(tr("Invalid archive.", "Archivio non valido.")) }
             let n = int(d, i + 28, 2), next = i + 46 + n + int(d, i + 30, 2) + int(d, i + 32, 2)
-            guard next <= d.count else { throw CageError("Archivio non valido.") }
+            guard next <= d.count else { throw CageError(tr("Invalid archive.", "Archivio non valido.")) }
             let name = String(decoding: d[(d.startIndex + i + 46)..<(d.startIndex + i + 46 + n)], as: UTF8.self)
-            guard !name.hasPrefix("/"), !name.split(separator: "/").contains("..") else { throw CageError("Archivio non valido.") }
+            guard !name.hasPrefix("/"), !name.split(separator: "/").contains("..") else { throw CageError(tr("Invalid archive.", "Archivio non valido.")) }
             out.append(Entry(name: name, method: int(d, i + 10, 2), crc: UInt32(int(d, i + 16, 4)), packed: int(d, i + 20, 4),
                              size: int(d, i + 24, 4), offset: int(d, i + 42, 4), mode: int(d, i + 40, 2) & 0o777))
             i = next
@@ -386,13 +386,13 @@ nonisolated enum RemoteZip {
     }
 
     static func unpack(_ e: Entry, _ d: Data, at i: Int) throws -> Data {
-        guard i + 30 <= d.count, int(d, i, 4) == 0x0403_4b50 else { throw CageError("Archivio non valido.") }
+        guard i + 30 <= d.count, int(d, i, 4) == 0x0403_4b50 else { throw CageError(tr("Invalid archive.", "Archivio non valido.")) }
         let from = d.startIndex + i + 30 + int(d, i + 26, 2) + int(d, i + 28, 2)
-        guard from + e.packed <= d.endIndex else { throw CageError("Archivio non valido.") }
+        guard from + e.packed <= d.endIndex else { throw CageError(tr("Invalid archive.", "Archivio non valido.")) }
         let raw = Data(d[from..<(from + e.packed)])
         let out = e.method == 0 || e.packed == 0 ? raw : try (raw as NSData).decompressed(using: .zlib) as Data
         let crc = out.withUnsafeBytes { crc32(0, $0.bindMemory(to: UInt8.self).baseAddress, UInt32($0.count)) }
-        guard out.count == e.size, UInt32(crc) == e.crc else { throw CageError("Download corrotto: riprova.") }
+        guard out.count == e.size, UInt32(crc) == e.crc else { throw CageError(tr("Damaged download: try again.", "Download corrotto: riprova.")) }
         return out
     }
 

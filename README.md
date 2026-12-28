@@ -51,7 +51,7 @@ the app, press play. The app itself is about 2 MB: Android and the engine come s
 1. With Apple's command line tools (`xcode-select --install`), clone this repository and run `./build.sh`: it installs `~/Applications/Gabbia.app`.
 2. Open it, pick an Android and accept Google's SDK licence. The download goes from 211 MB to 2.3 GB, plus about 55 MB of engine the first time.
 
-You need a Mac with Apple Silicon, macOS 15 or later and about 12 GB of free space. The interface is in Italian.
+You need a Mac with Apple Silicon, macOS 15 or later and about 12 GB of free space. The interface is in English, with Italian in the settings.
 
 ## How it keeps you safe
 

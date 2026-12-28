@@ -31,7 +31,7 @@ nonisolated final class Proxy: @unchecked Sendable {  // tutto lo stato vive su 
         p.allowLocalEndpointReuse = true
         let l = try NWListener(using: p)
         l.newConnectionHandler = { [weak self] in self?.accept($0) }
-        l.stateUpdateHandler = { [onEvent] s in if case .failed(let e) = s { onEvent("⛔︎ filtro non avviato: \(e)") } }
+        l.stateUpdateHandler = { [onEvent] s in if case .failed(let e) = s { onEvent(tr("⛔︎ filter not started: \(e)", "⛔︎ filtro non avviato: \(e)")) } }
         let source = try Self.dnsSocket(dnsPort)
         source.setEventHandler { [weak self] in self?.readDNS(Int32(source.handle)) }
         source.setCancelHandler { Darwin.close(Int32(source.handle)) }
@@ -140,8 +140,8 @@ nonisolated final class Proxy: @unchecked Sendable {  // tutto lo stato vive su 
                 if end || err != nil || acc.count > 65536 { c.cancel() } else { self.readHead(c, acc) }
                 return
             }
-            guard let req = Self.parse(String(decoding: acc[..<r.lowerBound], as: UTF8.self)) else { return self.refuse(c, "richiesta non valida") }
-            guard Self.allowed(req.port) else { return self.refuse(c, "\(req.host):\(req.port) (porta non ammessa)") }
+            guard let req = Self.parse(String(decoding: acc[..<r.lowerBound], as: UTF8.self)) else { return self.refuse(c, tr("invalid request", "richiesta non valida")) }
+            guard Self.allowed(req.port) else { return self.refuse(c, tr("\(req.host):\(req.port) (port not allowed)", "\(req.host):\(req.port) (porta non ammessa)")) }
             let rest = Data(acc[r.upperBound...])
             self.resolver.async {
                 let ips = Self.resolve(req.host)
@@ -153,7 +153,7 @@ nonisolated final class Proxy: @unchecked Sendable {  // tutto lo stato vive su 
     private func connect(_ c: NWConnection, _ req: Request, _ ips: [UInt32], _ rest: Data) {
         // Basta un solo indirizzo interno per rifiutare: niente DNS rebinding. Ci si collega all'IP già controllato.
         guard let ip = ips.first else { return refuse(c, "\(req.host) (DNS)") }
-        guard ips.allSatisfy({ Self.isPublic($0) && !forbidden.contains($0) }) else { return refuse(c, "\(req.host) (rete locale)") }
+        guard ips.allSatisfy({ Self.isPublic($0) && !forbidden.contains($0) }) else { return refuse(c, tr("\(req.host) (local network)", "\(req.host) (rete locale)")) }
         guard isOpen else { return c.cancel() }
         var be = ip.bigEndian
         let addr = IPv4Address(Data(bytes: &be, count: 4))!

@@ -16,9 +16,16 @@ nonisolated enum Screen: String, Codable, CaseIterable {
 
 /// Le app di Google che si possono spegnere una per una.
 nonisolated enum GoogleApp: String, CaseIterable {
-    case services = "Play Services", store = "Play Store", search = "Ricerca e Assistente", chrome = "Chrome", youtube = "YouTube"
-    case maps = "Maps", gmail = "Gmail", photos = "Foto", drive = "Drive", calendar = "Calendar"
+    case services = "Play Services", store = "Play Store", search = "Search and Assistant", chrome = "Chrome", youtube = "YouTube"
+    case maps = "Maps", gmail = "Gmail", photos = "Photos", drive = "Drive", calendar = "Calendar"
 
+    var name: String {
+        switch self {
+        case .search: tr(rawValue, "Ricerca e Assistente")
+        case .photos: tr(rawValue, "Foto")
+        default: rawValue
+        }
+    }
     var packages: [String] {
         switch self {
         case .services: ["com.google.android.gms", "com.google.android.gsf"]
@@ -153,7 +160,7 @@ nonisolated enum Bundled {
             // Il filtro parte prima della VM e nasce chiuso: se manca, la VM resta senza rete, mai senza filtro.
             let filter = Proxy { [weak self] e in Task { @MainActor in self?.note(e) } }
             filter.limit(speed)
-            do { try filter.start(port: Port.proxy, dnsPort: Port.dns); proxy = filter } catch { message = "Internet non disponibile: \(error.localizedDescription)" }
+            do { try filter.start(port: Port.proxy, dnsPort: Port.dns); proxy = filter } catch { message = tr("Internet not available: \(error.localizedDescription)", "Internet non disponibile: \(error.localizedDescription)") }
             // Le versioni con Google Play accettano solo questa chiave, che l'emulatore legge all'avvio: deve esistere già.
             let key = Self.run.appending(path: "home/.android/adbkey").path
             if !FileManager.default.fileExists(atPath: key) { try await adb("keygen", key, device: false) }
@@ -172,7 +179,7 @@ nonisolated enum Bundled {
             while true {
                 try await Task.sleep(for: .seconds(1))
                 guard phase == .booting, p.isRunning else { return }
-                guard .now < deadline else { throw CageError("Android non si è avviato in tempo.") }
+                guard .now < deadline else { throw CageError(tr("Android did not start in time.", "Android non si è avviato in tempo.")) }
                 if console == nil { connectConsole(token) }
                 _ = try? await adb("connect", "127.0.0.1:\(Port.adb)", device: false)
                 if (try? await adb("shell", "getprop sys.boot_completed")) == "1" { break }
@@ -229,7 +236,7 @@ nonisolated enum Bundled {
 
     private func emulatorDied(_ p: Process) {
         guard p === emulator, phase == .booting || phase == .on else { return }
-        message = "La macchina virtuale si è chiusa (codice \(p.terminationStatus)). Dettagli in \(Self.run.path)/emulator.log"
+        message = tr("The virtual machine closed (code \(p.terminationStatus)). Details in \(Self.run.path)/emulator.log", "La macchina virtuale si è chiusa (codice \(p.terminationStatus)). Dettagli in \(Self.run.path)/emulator.log")
         Task { await stop() }
     }
 
@@ -286,7 +293,7 @@ nonisolated enum Bundled {
                 if i < pick.apks.count { apks += try fm.contentsOfDirectory(at: out, includingPropertiesForKeys: nil) }
             }
         } else if file.pathExtension.lowercased() != "apk" {
-            throw CageError("non contiene nessun APK (file incompleto o corrotto?).")
+            throw CageError(tr("contains no APK (incomplete or damaged file?).", "non contiene nessun APK (file incompleto o corrotto?)."))
         }
         do {
             let out = try await adb([apks.count > 1 ? "install-multiple" : "install", "-r", "-t", "-d"] + apks.map(\.path))
@@ -294,7 +301,7 @@ nonisolated enum Bundled {
             if let r = out.range(of: "Failure") { throw CageError(String(out[r.lowerBound...])) }
         } catch {
             let e = error.localizedDescription
-            throw e.contains("NO_MATCHING_ABIS") ? CageError(Self.wrongCPU) : e.contains("OLDER_SDK") ? CageError("richiede un Android più recente: scegline un altro nelle impostazioni.") : error
+            throw e.contains("NO_MATCHING_ABIS") ? CageError(Self.wrongCPU) : e.contains("OLDER_SDK") ? CageError(tr("needs a newer Android: pick another one in the settings.", "richiede un Android più recente: scegline un altro nelle impostazioni.")) : error
         }
         for (i, e) in pick.obbs.enumerated() where apks != [copy] {
             guard let package = Bundled.obbPackage(e) else { continue }
@@ -304,7 +311,7 @@ nonisolated enum Bundled {
         }
     }
 
-    private static let wrongCPU = "è la variante a 32 bit (o x86), che i chip Apple non eseguono. Scarica quella «arm64-v8a» dallo stesso sito."
+    private static var wrongCPU: String { tr("is the 32-bit (or x86) variant, which Apple chips cannot run. Download the “arm64-v8a” one from the same site.", "è la variante a 32 bit (o x86), che i chip Apple non eseguono. Scarica quella «arm64-v8a» dallo stesso sito.") }
 
     // MARK: App di Google
 
@@ -378,7 +385,7 @@ nonisolated enum Bundled {
         req.setValue("curl", forHTTPHeaderField: "User-Agent")
         guard let (d, _) = try? await URLSession.shared.data(for: req),
               let home = Proxy.ipv4(String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
-        else { message = "Il Mac non sembra collegato a Internet: in Android resta chiuso. Riprova con il mappamondo."; return }
+        else { message = tr("Your Mac does not seem to be online, so the internet stays closed in Android. Try again with the globe.", "Il Mac non sembra collegato a Internet: in Android resta chiuso. Riprova con il mappamondo."); return }
         guard phase == .on, proxy === self.proxy else { return }
         proxy.open(forbidden: [home])
         internet = true
@@ -459,7 +466,7 @@ nonisolated enum Bundled {
     }
 
     private func jailed(_ role: String, _ exe: URL, _ args: [String]) throws -> Process {
-        guard let profile = Bundle.main.path(forResource: "gabbia", ofType: "sb") else { throw CageError("Profilo di isolamento mancante.") }
+        guard let profile = Bundle.main.path(forResource: "gabbia", ofType: "sb") else { throw CageError(tr("The isolation profile is missing.", "Profilo di isolamento mancante.")) }
         let home = Self.run.appending(path: "home").path, p = Process()
         p.executableURL = URL(filePath: "/usr/bin/sandbox-exec")
         p.arguments = ["-D", "ROOT=\(Self.root.path)", "-D", "ROLE=\(role)", "-f", profile, exe.path] + args
@@ -494,7 +501,7 @@ nonisolated enum Bundled {
         try p.run()
         let out = String(decoding: try pipe.fileHandleForReading.readToEnd() ?? Data(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         p.waitUntilExit()
-        guard p.terminationStatus == 0 else { throw CageError(out.components(separatedBy: "\n").last ?? "errore \(p.terminationStatus)") }
+        guard p.terminationStatus == 0 else { throw CageError(out.components(separatedBy: "\n").last ?? tr("error \(p.terminationStatus)", "errore \(p.terminationStatus)")) }
         return out
     }
 

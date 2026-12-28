@@ -1,5 +1,15 @@
 import SwiftUI
 
+/// Inglese se non si sceglie altro nelle impostazioni.
+nonisolated enum Language: String {
+    case en, it
+    static let key = "language"
+    static var current: Language { UserDefaults.standard.string(forKey: key).flatMap(Language.init) ?? .en }
+}
+
+/// Un testo dell'app nella lingua scelta.
+nonisolated func tr(_ en: String, _ it: String) -> String { Language.current == .it ? it : en }
+
 /// Colori di Ruscello, carattere di yG Music.
 enum Look {
     static let base = Color(hex: 0x090A0D), card = Color(hex: 0x121419), line = Color(hex: 0x22262F)
