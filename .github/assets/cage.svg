@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 380" width="960" height="380" font-family="-apple-system, 'Segoe UI', system-ui, sans-serif">
+  <style>
+    .card { fill: #121419; stroke: #22262f }
+    .t { fill: #eceef2; font-size: 15px; font-weight: 600 }
+    .s { fill: #9299a8; font-size: 12.5px }
+    .line { fill: none; stroke: #2a3039; stroke-width: 2 }
+    .flow { fill: none; stroke: #2ad1bb; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 10 190; animation: run 2.8s linear infinite }
+    .stop { fill: none; stroke: #ff6b6b; stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 8 192; animation: run 2.8s linear infinite }
+    .d1 { animation-delay: -.9s } .d2 { animation-delay: -1.8s }
+    .jail { fill: none; stroke: #2ad1bb; stroke-width: 2; stroke-dasharray: 6 7 }
+    .x { stroke: #ff6b6b; stroke-width: 3; stroke-linecap: round }
+    @keyframes run { to { stroke-dashoffset: -200 } }
+    @media (prefers-reduced-motion: reduce) { .flow, .stop { animation: none } }
+  </style>
+  <radialGradient id="g" cx="50%" cy="0" r="70%"><stop offset="0" stop-color="#0e9f8e" stop-opacity=".22"/><stop offset="1" stop-color="#0e9f8e" stop-opacity="0"/></radialGradient>
+  <rect width="960" height="380" rx="18" fill="#090a0d"/><rect width="960" height="380" rx="18" fill="url(#g)"/>
+
+  <rect class="jail" x="34" y="54" width="296" height="272" rx="18"/>
+  <text class="s" x="54" y="42" fill="#2ad1bb">macOS sandbox, deny by default</text>
+  <rect class="card" x="62" y="92" width="240" height="150" rx="14"/>
+  <text class="t" x="84" y="124">Android</text><text class="s" x="84" y="144">its own kernel and disk,</text><text class="s" x="84" y="161">on Hypervisor.framework</text>
+  <rect x="84" y="182" width="86" height="38" rx="9" fill="#17343a" stroke="#0e9f8e"/><text class="s" x="98" y="206" fill="#eceef2">any APK</text>
+  <rect x="182" y="182" width="98" height="38" rx="9" fill="#17343a" stroke="#0e9f8e"/><text class="s" x="196" y="206" fill="#eceef2">any XAPK</text>
+  <text class="s" x="62" y="284">No files, clipboard, camera, microphone.</text><text class="s" x="62" y="302">Writes only in its own folder.</text>
+
+  <path class="line" d="M302 167 L410 167"/><path class="flow" d="M302 167 L410 167"/>
+  <circle cx="474" cy="167" r="62" fill="#121419" stroke="#0e9f8e" stroke-width="2"/>
+  <text class="t" x="474" y="163" text-anchor="middle">Filter</text><text class="s" x="474" y="182" text-anchor="middle">closed by default</text>
+
+  <path class="line" d="M534 150 C590 128 610 92 680 88"/><path class="flow d1" d="M534 150 C590 128 610 92 680 88"/>
+  <path class="line" d="M536 167 L640 187"/><path class="stop" d="M536 167 L640 187"/>
+  <path class="line" d="M530 194 C570 222 590 270 640 284"/><path class="stop d2" d="M530 194 C570 222 590 270 640 284"/>
+  <path class="x" d="M637 181 l12 12 m0 -12 l-12 12 M637 278 l12 12 m0 -12 l-12 12"/>
+
+  <rect class="card" x="684" y="54" width="236" height="68" rx="12"/><text class="t" x="704" y="82">Public internet</text><text class="s" x="704" y="102">IPv4, safe ports, a speed cap</text>
+  <rect class="card" x="684" y="154" width="236" height="68" rx="12"/><text class="t" x="704" y="182">Your network</text><text class="s" x="704" y="202">router, NAS, VPN, home address</text>
+  <rect class="card" x="684" y="254" width="236" height="68" rx="12"/><text class="t" x="704" y="282">Your Mac</text><text class="s" x="704" y="302">every other local service</text>
+</svg>

@@ -1,0 +1,7 @@
+build/
+.DS_Store
+
+# Note di lavoro
+.claude/
+CLAUDE.md
+graphify-out/

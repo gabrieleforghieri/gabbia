@@ -1,0 +1,37 @@
+(version 1)
+; Tutto vietato salvo quanto elencato. Vale per emulatore, adb e unzip (e i loro figli).
+(deny default)
+(import "system.sb")
+
+(allow process-fork)
+(allow process-info* (target same-sandbox))
+(allow signal (target same-sandbox))
+(allow process-exec (subpath (string-append (param "ROOT") "/sdk")) (literal "/usr/bin/unzip"))
+
+; File: sistema in sola lettura, SDK in sola lettura, scrittura solo in run/.
+; La home dell'utente non e' leggibile (solo i metadati delle cartelle superiori).
+(allow file-read* (subpath "/System") (subpath "/usr") (subpath "/Library/Apple") (subpath "/private/var/db/timezone")
+    (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random"))
+(allow file-read-metadata)
+(allow file-read* file-map-executable (subpath (string-append (param "ROOT") "/sdk")))
+(allow file-read* file-write* (subpath (string-append (param "ROOT") "/run")))
+(allow file-write-data (literal "/dev/null"))
+
+; Virtualizzazione, GPU, memoria condivisa dello schermo, audio in uscita.
+(allow system-mac-syscall sysctl-read)
+(allow iokit-open)
+(allow ipc-posix-shm* (ipc-posix-name-prefix "videmulator") (ipc-posix-name-prefix "/videmulator"))
+(allow mach-lookup (global-name "com.apple.MTLCompilerService") (global-name "com.apple.windowserver.active")
+    (global-name "com.apple.CARenderServer") (global-name "com.apple.gpumemd.source")
+    (global-name "com.apple.audio.audiohald") (global-name "com.apple.audio.coreaudiod"))
+(allow mach-lookup (xpc-service-name "com.apple.MTLCompilerService"))
+(deny device-microphone device-camera)
+
+; Rete: si ascolta solo su localhost. In uscita l'emulatore raggiunge solo il filtro dell'app (Proxy.swift)
+; e il proprio modem simulato (5639), adb solo la VM.
+(deny network*)
+(allow network-bind network-inbound (local ip "localhost:*"))
+(if (equal? (param "ROLE") "emulator")
+    (allow network-outbound (remote tcp "localhost:5638") (remote tcp "localhost:5639") (remote udp "localhost:53")))
+(if (equal? (param "ROLE") "adb")
+    (allow network-outbound (remote tcp "localhost:5601") (remote tcp "localhost:5637")))
